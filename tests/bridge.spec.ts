@@ -7,6 +7,8 @@ import { bridge } from '../src/host/bridge'
 import { IncomingMessage } from 'node:http'
 import { Socket } from 'node:net'
 import type { ServerResponse } from 'node:http'
+import { EventEmitter } from 'node:events'
+import { Readable } from 'node:stream'
 
 /** 创建一个可手动推送数据的 mock IncomingMessage。 */
 function createMockReq(overrides: {
@@ -111,5 +113,29 @@ describe('bridge (direct unit tests)', () => {
 
     await bridgePromise
     expect(mockResponse.writeHead).toHaveBeenCalledWith(200, expect.any(Object))
+  })
+
+  it('aborts the request signal when the client socket closes mid-response', async () => {
+    const req = Readable.from([Buffer.from('{}')]) as IncomingMessage
+    req.url = '/api/v1/messages'
+    req.method = 'POST'
+    req.headers = { 'content-type': 'application/json' }
+    const res = Object.assign(new EventEmitter(), {
+      writeHead: () => res,
+      write: () => true,
+      end: () => undefined,
+    }) as unknown as ServerResponse
+
+    let signal: AbortSignal | undefined
+    const done = bridge(req, res, (request) => {
+      signal = request.signal
+      // 永不结束的响应体：模拟流式响应中途客户端断开。
+      return Promise.resolve(new Response(new ReadableStream({ start: () => undefined })))
+    }, 1024)
+    await new Promise(resolve => setImmediate(resolve))
+
+    res.emit('close')
+    expect(signal?.aborted).toBe(true)
+    await done
   })
 })

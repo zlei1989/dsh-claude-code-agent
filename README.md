@@ -32,7 +32,15 @@ dsh plugin --profile web add D:\path\to\dsh-claude-code-agent
 - **General 设置 → 内核 / Kernel** —— 选择此后新建会话的默认内核。
 - **Subagent 执行接入** —— Claude Code 的 Agent 工具调用渲染为专属卡片：实时进度（token / 工具调用数 / 耗时）、可展开的子 agent 叙述流与终态报告；子 agent 的内部工具调用嵌套为卡片下方的执行树（与原生 `run_code` 子调用共用同一 `code-dispatch` 渲染路径），Agent 套 Agent 的递归委派同样成树。
 
-Claude Code 内核提供的能力取决于网关：所选模型必须能在你的 `llm-pi-ai` provider 设置中解析到一条 `anthropic-messages` 路由，否则回合会在网关处显式失败。SDK 子进程继承你的工作区作为 `cwd`、继承会话的沙箱模式作为其权限模式，并剥离环境中的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`——真实凭据由网关持有。
+Claude Code 内核提供的能力取决于网关：所选模型必须能在你的 `llm-pi-ai` provider 设置中解析到一条路由——`anthropic-messages` 路由原样透传，其余协议经 pi-ai 自动转换（见下节）。SDK 子进程继承你的工作区作为 `cwd`、继承会话的沙箱模式作为其权限模式，并剥离环境中的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`——真实凭据由网关持有。
+
+### 协议转换
+
+网关收到的始终是 Anthropic Messages 协议。路由的线协议为 `anthropic-messages` 时
+请求原样透传；其余协议（`openai-completions`、`openai-responses` 等 pi-ai 支持的
+全部协议）经 pi-ai 运行时自动双向转换：请求体转为 pi 统一上下文，上游事件流转回
+Anthropic SSE。转换中的能力降级（cache_control 丢弃、thinking 无签名、tool_choice
+仅 openai-completions 映射等）会在宿主日志中按请求聚合告警一次。
 
 ## 配置
 

@@ -53,6 +53,12 @@ minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh-tool-todo@0.1.0-rc.8'
   - '@deepseek-ai/dsh-typert-protocol@0.1.0-rc.8'
   - '@deepseek-ai/dsh-typert-registry@0.1.0-rc.8'
+  # 以下 4 个传递依赖的精确版本已钉在 lockfile 中、此前已安装验证过；
+  # 它们的发布时间落在 minimumReleaseAge 窗口内（时间性误伤），按精确版本豁免。
+  - '@smithy/core@3.33.3'
+  - '@smithy/node-http-handler@4.11.3'
+  - '@smithy/signature-v4@5.7.3'
+  - 'baseline-browser-mapping@2.11.16'
 
 # 两个 fork-only seam 包在 npm 及任何携带 turn-driver seam 的 rc.8 基底
 # 发布构建中都不存在；所有引用（直接 devDependency 或来自其它包的传递

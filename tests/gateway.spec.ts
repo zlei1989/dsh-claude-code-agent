@@ -33,7 +33,11 @@ function upstreamResponse(init?: { status?: number; body?: BodyInit; headers?: R
 
 let fetchMock: ReturnType<typeof vi.fn>
 
-function harness(connection?: LlmPiAiConnection, creds?: Record<string, { value: string; source: string }>) {
+function harness(
+  connection?: LlmPiAiConnection,
+  creds?: Record<string, { value: string; source: string }>,
+  deps?: { stream?: unknown; warn?: (message: string) => void },
+) {
   const ctx = new Context()
   // gateway 内部经 `resolveProfiles` 从 settings 的 `llm-pi-ai` 段解析连接事实，
   // 因此替身 settings 服务返回一条 hand-declared anthropic-messages 路由。
@@ -50,7 +54,7 @@ function harness(connection?: LlmPiAiConnection, creds?: Record<string, { value:
     }),
   } as never)
   if (creds !== undefined) ctx.provide('credentials', credentials(creds) as never)
-  return createMessagesGateway(ctx)
+  return createMessagesGateway(ctx, deps as never)
 }
 
 function gatewayRequest(init?: {
@@ -127,15 +131,6 @@ describe('messages gateway', () => {
       if (prior === undefined) delete process.env.DSH_CC_FALLBACK_KEY
       else process.env.DSH_CC_FALLBACK_KEY = prior
     }
-  })
-
-  it('answers 404 when the route speaks a non-anthropic-messages protocol', async () => {
-    const gateway = harness({ baseURL: 'https://example.test', api: 'openai-completions' })
-
-    const response = await gateway(gatewayRequest({ provider: 'anthropic' }))
-
-    expect(response.status).toBe(404)
-    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('answers 400 when the request body has no model', async () => {
@@ -258,5 +253,134 @@ describe('messages gateway', () => {
 
     expect(response.status).toBe(400)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('protocol conversion branch', () => {
+  const openaiConnection = { baseURL: 'https://api.deepseek.com', api: 'openai-completions' }
+
+  function piEventMessage(init?: Record<string, unknown>) {
+    return {
+      role: 'assistant', content: [], api: 'openai-completions', provider: 'deepseek',
+      model: 'claude-sonnet-4-5',
+      usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 4, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop', timestamp: 0, ...init,
+    }
+  }
+
+  it('converts non-anthropic routes through the injected stream instead of forwarding', async () => {
+    const stream = vi.fn(async function* () {
+      yield { type: 'start', partial: piEventMessage() }
+      yield { type: 'text_start', contentIndex: 0, partial: piEventMessage() }
+      yield { type: 'text_delta', contentIndex: 0, delta: 'hi', partial: piEventMessage() }
+      yield { type: 'text_end', contentIndex: 0, content: 'hi', partial: piEventMessage() }
+      yield { type: 'done', reason: 'stop', message: piEventMessage() }
+    })
+    const gateway = harness(openaiConnection, undefined, { stream: stream as never })
+
+    const response = await gateway(gatewayRequest({ provider: 'anthropic' }))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/event-stream')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(stream).toHaveBeenCalledTimes(1)
+    const body = await response.text()
+    expect(body).toContain('event: message_start')
+    expect(body).toContain('"model":"claude-sonnet-4-5"')
+    expect(body).toContain('"type":"text_delta","text":"hi"')
+    expect(body).toContain('event: message_stop')
+  })
+
+  it('passes resolved credentials and the request signal into stream options', async () => {
+    const stream = vi.fn(async function* () {
+      yield { type: 'done', reason: 'stop', message: piEventMessage() }
+    })
+    const gateway = harness(
+      { ...openaiConnection, apiKeyEnv: 'DSH_DS_API_KEY' },
+      { DSH_DS_API_KEY: { value: 'real-key', source: 'memory' } },
+      { stream: stream as never },
+    )
+
+    await gateway(gatewayRequest({ provider: 'anthropic' }))
+
+    const [, , , options] = stream.mock.calls[0] as unknown as [unknown, unknown, unknown, { apiKey?: string; signal?: AbortSignal }]
+    expect(options.apiKey).toBe('real-key')
+    expect(options.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('answers 400 when the body cannot be converted', async () => {
+    const stream = vi.fn()
+    const gateway = harness(openaiConnection, undefined, { stream: stream as never })
+
+    const response = await gateway(gatewayRequest({
+      provider: 'anthropic',
+      body: { model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: [{ type: 'server_tool_use' }] }] },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(stream).not.toHaveBeenCalled()
+  })
+
+  it('answers 502 when the stream setup throws', async () => {
+    const stream = vi.fn(() => { throw new Error('no api implementation') })
+    const gateway = harness(openaiConnection, undefined, { stream: stream as never })
+
+    const response = await gateway(gatewayRequest({ provider: 'anthropic' }))
+
+    expect(response.status).toBe(502)
+  })
+
+  it('assembles a single anthropic message for stream:false bodies', async () => {
+    const stream = vi.fn(async function* () {
+      yield { type: 'done', reason: 'stop', message: piEventMessage({ content: [{ type: 'text', text: 'hi' }] }) }
+    })
+    const gateway = harness(openaiConnection, undefined, { stream: stream as never })
+
+    const response = await gateway(gatewayRequest({
+      provider: 'anthropic',
+      body: { model: 'claude-sonnet-4-5', messages: [], stream: false },
+    }))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/json')
+    const json = await response.json() as Record<string, unknown>
+    expect(json).toMatchObject({ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'hi' }] })
+  })
+
+  it('warns once per request with the degradation list', async () => {
+    const warn = vi.fn()
+    const stream = vi.fn(async function* () {
+      yield { type: 'done', reason: 'stop', message: piEventMessage() }
+    })
+    const gateway = harness(openaiConnection, undefined, { stream: stream as never, warn })
+
+    await gateway(gatewayRequest({
+      provider: 'anthropic',
+      body: {
+        model: 'claude-sonnet-4-5', messages: [],
+        system: [{ type: 'text', text: 'a', cache_control: { type: 'ephemeral' } }],
+        top_p: 0.9,
+      },
+    }))
+
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]?.[0]).toContain('system.cache_control')
+    expect(warn.mock.calls[0]?.[0]).toContain('top_p')
+  })
+
+  it('warns once including anthropic-beta when the betas header is present', async () => {
+    const warn = vi.fn()
+    const stream = vi.fn(async function* () {
+      yield { type: 'done', reason: 'stop', message: piEventMessage() }
+    })
+    const gateway = harness(openaiConnection, undefined, { stream: stream as never, warn })
+
+    await gateway(gatewayRequest({
+      provider: 'anthropic',
+      headers: { 'anthropic-beta': 'prompt-caching-2024-07-31' },
+    }))
+
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]?.[0]).toContain('anthropic-beta')
   })
 })

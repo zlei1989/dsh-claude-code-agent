@@ -4,9 +4,10 @@
  * Claude Code 内核的 SDK 子进程以该端点而非真实 provider 为目标，因此
  * provider 的 API 密钥永远不会进入子进程环境。网关通过读取合并后的
  * `llm-pi-ai` settings 段并对其配置的 providers 运行 `resolveProfiles`
- * 来解析所选路由的连接事实，再经 credentials seam 解析凭据，校验路由
- * 线协议为 anthropic-messages，最后把请求转发到 provider 自身的
- * Anthropic-messages 端点，并将 SSE 响应流式回传。
+ * 来解析所选路由的连接事实，再经 credentials seam 解析凭据。
+ * anthropic-messages 路由把请求原样透传到 provider 自身的 Anthropic
+ * 端点并将 SSE 流式回传；其余协议经 pi-ai 运行时做请求/响应双向转换
+ * （见 convert/request、convert/respond）。
  *
  * provider 路由经 `x-dsh-provider` 请求头到达，由 agent-loop 内核驱动器
  * 通过 SDK 的 `ANTHROPIC_CUSTOM_HEADERS` 机制注入。模型位于请求体
@@ -26,6 +27,9 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { resolveProfiles } from '@deepseek-ai/dsh-llm-pi-ai/config'
 import type { PiAiProviderProfile, ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
 import { settingsNamespace } from '@deepseek-ai/dsh-settings'
+import type { AssistantMessageEvent, Api, Context as PiContext, Model, SimpleStreamOptions } from '@earendil-works/pi-ai'
+import { ConversionError, toPiRequest } from './convert/request'
+import { UpstreamError, collectMessage, toAnthropicMessage, toAnthropicSse } from './convert/respond'
 
 /** 标识网关应为之转发的 provider 路由的请求头。 */
 const PROVIDER_HEADER = 'x-dsh-provider'
@@ -41,7 +45,7 @@ function resolveConnection(
   profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile>,
   provider: string,
   model: string,
-): { baseURL: string; apiKeyEnv?: string; api: string } | undefined {
+): { baseURL: string; apiKeyEnv?: string; api: string; profile: ResolvedPiAiProviderProfile; model: Model<Api> } | undefined {
   const profile = profiles.get(provider)
   if (profile === undefined) return undefined
   const resolved = profile.piProvider.getModels().find(entry => entry.id === model)
@@ -52,6 +56,8 @@ function resolveConnection(
     baseURL,
     ...profile.apiKeyEnv === undefined ? {} : { apiKeyEnv: String(profile.apiKeyEnv) },
     api: resolved.api,
+    profile,
+    model: resolved,
   }
 }
 
@@ -81,13 +87,31 @@ function upstreamMessagesUrl(baseURL: string): string {
   return /\/v1$/.test(base) ? `${base}/messages` : `${base}/v1/messages`
 }
 
+/** 网关可调用的 pi 流式面；生产默认走 profile.piProvider.streamSimple，测试注入替身。 */
+export type GatewayStream = (
+  profile: ResolvedPiAiProviderProfile,
+  model: Model<Api>,
+  context: PiContext,
+  options: SimpleStreamOptions,
+) => AsyncIterable<AssistantMessageEvent>
+
+/** 网关的可注入依赖：仅测试使用；缺省全部走生产路径。 */
+export interface GatewayDeps {
+  stream?: GatewayStream
+  warn?: (message: string) => void
+}
+
 /**
  * 构建处理 `POST /api/v1/messages` 的 fetch 处理器：解析路由、替换真实
- * 凭据，并以流式请求体与流式响应转发请求。
+ * 凭据。anthropic-messages 路由以流式请求体与流式响应透传；其余协议经
+ * pi-ai 运行时做请求/响应双向转换（见 convert/request、convert/respond）。
  * @param ctx - 携带 `settings` 与可选 `credentials` 的宿主上下文。
+ * @param deps - 测试注入面；缺省走 piProvider.streamSimple 与 ctx.logger。
  * @returns 绑定到该上下文的 WHATWG fetch 处理器。
  */
-export function createMessagesGateway(ctx: Context): (request: Request) => Promise<Response> {
+export function createMessagesGateway(ctx: Context, deps?: GatewayDeps): (request: Request) => Promise<Response> {
+  const stream: GatewayStream = deps?.stream ?? ((profile, model, context, options) => profile.piProvider.streamSimple(model, context, options))
+  const warn = deps?.warn ?? ((message: string) => { ctx.logger('gateway').warn(message) })
   return async (request) => {
     if (request.method !== 'POST') {
       return new Response('method not allowed', { status: 405 })
@@ -122,19 +146,15 @@ export function createMessagesGateway(ctx: Context): (request: Request) => Promi
         { status: 404 },
       )
     }
-    // 协议校验收进网关：claude-code 内核只接受 anthropic-messages 上游。
-    if (connection.api !== ANTHROPIC_MESSAGES_API) {
-      return new Response(
-        `the claude-code kernel requires an anthropic-messages model; "${provider}/${model}" speaks ${connection.api}`,
-        { status: 404 },
-      )
-    }
     const apiKey = await resolveApiKey(ctx, connection.apiKeyEnv)
     if (connection.apiKeyEnv !== undefined && apiKey === undefined) {
       return new Response(
         `no API key for provider "${provider}"; store ${connection.apiKeyEnv} through the credentials service or export it in the launching environment`,
         { status: 401 },
       )
+    }
+    if (connection.api !== ANTHROPIC_MESSAGES_API) {
+      return convertUpstream(request, body, connection, apiKey, model, stream, warn)
     }
     // 为上游 provider 重建请求：保留调用方的头（Anthropic 请求元数据、
     // betas），丢弃 harness 路由头，并替换凭据使真实密钥不进入 SDK 子进程。
@@ -151,6 +171,68 @@ export function createMessagesGateway(ctx: Context): (request: Request) => Promi
       body: JSON.stringify(body),
     })
     // 响应体是 ReadableStream；webserver bridge 逐块流回，SSE 因此原样透传。
-    return fetch(upstream)
+    // request.signal 在客户端断开时 abort（bridge 接线），顺带取消上游 fetch。
+    return fetch(upstream, { signal: request.signal })
   }
+}
+
+/** 网关适配分支共享的连接事实。 */
+type ConvertConnection = NonNullable<ReturnType<typeof resolveConnection>>
+
+/**
+ * 非 anthropic-messages 路由的协议适配：请求体经 convert/request 转 pi 输入，
+ * 事件流经 convert/respond 转 Anthropic SSE；stream:false 时缓冲组装成单个
+ * Message JSON。转换失败 400，流式 setup 失败 502，流中失败收敛为 SSE error 帧。
+ */
+async function convertUpstream(
+  request: Request,
+  body: unknown,
+  connection: ConvertConnection,
+  apiKey: string | undefined,
+  model: string,
+  stream: GatewayStream,
+  warn: (message: string) => void,
+): Promise<Response> {
+  let piRequest
+  try {
+    piRequest = toPiRequest(body as Parameters<typeof toPiRequest>[0], connection.model)
+  } catch (error) {
+    if (error instanceof ConversionError) {
+      return new Response(`cannot convert request for ${connection.model.api}: ${error.message}`, { status: 400 })
+    }
+    throw error
+  }
+  // anthropic-beta 头对非 anthropic 上游不可用，并入降级字段清单；
+  // 没有其它降级但带 betas 头时同样聚合为每请求一条警告
+  const fields = piRequest.degrade.map(item => item.field)
+  const betas = request.headers.get('anthropic-beta')
+  if (betas !== null && betas.length > 0) fields.push('anthropic-beta')
+  if (fields.length > 0) {
+    warn(`protocol conversion for ${connection.model.provider}/${model} degraded: ${fields.join(', ')}`)
+  }
+  const options: SimpleStreamOptions = {
+    ...piRequest.options,
+    ...apiKey === undefined ? {} : { apiKey },
+    signal: request.signal,
+  }
+  let events: AsyncIterable<AssistantMessageEvent>
+  try {
+    events = stream(connection.profile, connection.model, piRequest.context, options)
+  } catch (error) {
+    return new Response(`upstream stream setup failed: ${error instanceof Error ? error.message : String(error)}`, { status: 502 })
+  }
+  if ((body as { stream?: boolean }).stream === false) {
+    try {
+      const message = await collectMessage(events)
+      return Response.json(toAnthropicMessage(message, model))
+    } catch (error) {
+      if (error instanceof UpstreamError) {
+        return new Response(`upstream failed: ${error.message}`, { status: 502 })
+      }
+      throw error
+    }
+  }
+  return new Response(toAnthropicSse(events, model), {
+    headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
+  })
 }
