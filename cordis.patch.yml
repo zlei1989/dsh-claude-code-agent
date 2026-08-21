@@ -1,0 +1,12 @@
+# dsh-claude-code-agent — bundle patch layer.
+#
+# 插件内联“rc.8 基底 + turn-driver seam”的 agent-loop 与 agentDefaultKernel
+# 服务；stock 行在双方宿主上统一让位（fork 式宿主上的同名行同样禁用，单一路径）。
+# factory 槽位独占 / 同名服务 provide 排他，禁用是挂载前提。
+- id: agent-loop
+  disabled: true
+- id: agent-default-kernel
+  disabled: true
+- insert:
+    - id: dsh-claude-code-agent
+      name: dsh-claude-code-agent

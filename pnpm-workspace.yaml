@@ -1,0 +1,71 @@
+# 自有工作区根：pnpm 绝不向上进入父工作区。
+packages:
+  - .
+
+# esbuild 的 postinstall 会引导其二进制；其余全是纯 JS。
+allowBuilds:
+  # harness tarball 的传递依赖包；它们的构建脚本都不需要
+  # （可选的原生加速器与浏览器驱动）。
+  '@google/genai': false
+  '@parcel/watcher': false
+  '@swc/core': false
+  bufferutil: false
+  canvas: false
+  edgedriver: false
+  esbuild: true
+  geckodriver: false
+  msw: false
+  protobufjs: false
+  utf-8-validate: false
+
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/dsh-agent@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-connection@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-locale@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-runtime@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-ui-conversation@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-ui-input-trigger@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-ui-layout@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-ui-primitives@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-ui-settings@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-ui-slots@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-client-ui-theme@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-compaction@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-credentials@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-file-reference@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-host-webserver@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-invariants@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-llm-retry@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-llm@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-permission-presets@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-plan-mode@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-sandbox-policy@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-sandbox@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-scope@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-session-stats@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-session@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-settings@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-shell@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-subprocess@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-system-prompt@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-timeout@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-token-meter@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-tool-todo@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-typert-protocol@0.1.0-rc.8'
+  - '@deepseek-ai/dsh-typert-registry@0.1.0-rc.8'
+
+# 两个 fork-only seam 包在 npm 及任何携带 turn-driver seam 的 rc.8 基底
+# 发布构建中都不存在；所有引用（直接 devDependency 或来自其它包的传递
+# 依赖）都解析到本地打包的 tarball。llm-pi-ai 也停留在 fork tarball 上：
+# npm rc.8 构建声明了 `./src/*` 导出但不发布 src/，且缺少网关导入的 fork
+# 的 `./config` 导出。
+overrides:
+  '@deepseek-ai/dsh-turn-driver': file:.fork-deps/deepseek-ai-dsh-turn-driver-0.1.0-rc.5.tgz
+  '@deepseek-ai/dsh-agent-loop': file:.fork-deps/deepseek-ai-dsh-agent-loop-0.1.0-rc.8.tgz
+  '@deepseek-ai/dsh-llm-pi-ai': file:.fork-deps/deepseek-ai-dsh-llm-pi-ai-0.1.0-rc.8.tgz
+  # 注册表镜像对 esbuild@0.28.2 的精简元数据丢失了其可选平台包；
+  # vite@7.2.4 依赖 esbuild ^0.25。
+  vite: 7.2.4
+  # tsx（vite/postcss-load-config 的 peer）4.23 固定 esbuild ~0.28——同样的
+  # 镜像损坏；4.21 使用 ~0.27 线，在此可干净安装。
+  tsx: 4.21.0

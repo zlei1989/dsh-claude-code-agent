@@ -1,0 +1,6 @@
+node_modules/
+lib/
+.fork-deps/
+.npm-cache/
+*.tgz
+.superpowers/
