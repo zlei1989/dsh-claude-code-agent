@@ -1,4 +1,11 @@
+/**
+ * bridge —— node:http ↔ WHATWG fetch 的纯桥接层。位于 webServer 路由与
+ * 网关工厂之间：不解析业务，只负责协议形状转换、请求体缓冲（带 413
+ * 上限）与响应体逐块泵送（SSE 因此原样透传）。异常经可选 logger 记录后
+ * 原样上抛，由 webServer 层结算。
+ */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Logger } from '@deepseek-ai/cordis'
 
 /**
  * 把 node:http 请求/响应桥接为 WHATWG Request/Response，交给网关工厂，
@@ -8,6 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
  * @param res - 出站 node:http 响应。
  * @param handler - 接收 WHATWG Request、返回 WHATWG Response 的网关工厂。
  * @param maxBodyBytes - 最大缓冲的请求体字节数；超限应答 413。
+ * @param logger - 可选日志面（缺省静默）：超限与桥接异常经它记录。
  * @returns 请求体读取与响应体转发完成后结算。
  */
 export async function bridge(
@@ -15,8 +23,10 @@ export async function bridge(
   res: ServerResponse,
   handler: (request: Request) => Promise<Response>,
   maxBodyBytes: number,
+  logger?: Logger,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://gateway.invalid')
+  const method = req.method ?? 'GET'
   const headers = new Headers()
   for (const [name, value] of Object.entries(req.headers)) {
     if (value === undefined) continue
@@ -32,6 +42,8 @@ export async function bridge(
     const buf = chunk as Buffer
     size += buf.length
     if (size > maxBodyBytes) {
+      // 超限请求在此终结：网关（fetch 面）看不到它，必须在这里留痕。
+      logger?.warn('request body over limit (%d > %d bytes): %s %s', size, maxBodyBytes, method, url.pathname)
       res.writeHead(413)
       res.end('request body too large')
       return
@@ -39,7 +51,6 @@ export async function bridge(
     chunks.push(buf)
   }
   const body = Buffer.concat(chunks)
-  const method = req.method ?? 'GET'
   const canHaveBody = method !== 'GET' && method !== 'HEAD'
   // 客户端 socket 关闭（含正常完成后的收尾）即 abort；已完成的流对此免疫，
   // 中途断开的流由此把取消传到上游 fetch / pi-ai。同时取消响应体泵：
@@ -57,7 +68,14 @@ export async function bridge(
     signal: abort.signal,
     ...(canHaveBody && body.length > 0 ? { body: body as BodyInit } : {}),
   })
-  const response = await handler(request)
+  let response: Response
+  try {
+    response = await handler(request)
+  } catch (error) {
+    // 网关处理器异常：记录方法/路径与堆栈后原样上抛，交由 webServer 层兜底。
+    logger?.error('gateway handler failed: %s %s\n%s', method, url.pathname, error instanceof Error ? (error.stack ?? error.message) : String(error))
+    throw error
+  }
   const responseHeaders: Record<string, string> = {}
   response.headers.forEach((value, name) => { responseHeaders[name] = value })
   res.writeHead(response.status, responseHeaders)
@@ -67,12 +85,18 @@ export async function bridge(
   }
   const reader = response.body.getReader()
   bodyReader = reader
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (!res.write(value)) {
-      await new Promise<void>(resolve => res.once('drain', resolve))
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!res.write(value)) {
+        await new Promise<void>(resolve => res.once('drain', resolve))
+      }
     }
+  } catch (error) {
+    // 泵送中断（上游流被切断/客户端异常断开）：记录后上抛，由上层结算。
+    logger?.error('response pump failed: %s %s (status %d)\n%s', method, url.pathname, response.status, error instanceof Error ? (error.stack ?? error.message) : String(error))
+    throw error
   }
   res.end()
 }

@@ -46,24 +46,28 @@ function knownTypesHref(req: ReturnType<typeof createRequire>): string | undefin
  * （link 开发时插件锚定在仓库，与宿主模块不同实例）。任一缺席都不是错误
  * （fork 宿主的目录里本就有这些类型）；全部缺席才 warn。 */
 export async function registerSessionVocabulary(ctx: Context): Promise<void> {
+  const logger = ctx.logger('dsh-claude-code-agent')
   const anchors: ReturnType<typeof createRequire>[] = [createRequire(import.meta.url)]
   const baseUrl = ctx.root.baseUrl ?? ctx.baseUrl
   if (typeof baseUrl === 'string' && baseUrl.length > 0) {
     anchors.push(createRequire(new URL('dsh-claude-code-agent.noop.js', baseUrl)))
   }
   const seen = new Set<string>()
-  let registered = false
+  let registered = 0
   for (const anchor of anchors) {
     const href = knownTypesHref(anchor)
     if (href === undefined || seen.has(href)) continue
     seen.add(href)
     try {
-      if (registerInto(await import(href))) registered = true
+      if (registerInto(await import(href))) registered += 1
     } catch {
       // 缺席非错误（见函数头注释）
     }
   }
-  if (!registered) {
-    ctx.logger?.warn('dsh-claude-code-agent: KNOWN_SESSION_EVENT_TYPES not found; sessions with kernel events may refuse to load after restart')
+  if (registered === 0) {
+    logger.warn('KNOWN_SESSION_EVENT_TYPES not found; sessions with kernel events may refuse to load after restart')
+  } else {
+    // 关键分支：词汇注册成功（n 个锚点模块），含自定义事件的会话可恢复。
+    logger.debug('session event vocabulary registered (%d anchor module(s))', registered)
   }
 }

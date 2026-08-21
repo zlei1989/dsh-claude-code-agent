@@ -17,7 +17,7 @@
  * @module dsh-claude-code-agent/gateway
  */
 
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Logger } from '@deepseek-ai/cordis'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 // 必须使用 `./config` 子路径而非 `/src/config.ts` 深导入：npm 上的 rc.8 版
@@ -111,13 +111,16 @@ export interface GatewayDeps {
  */
 export function createMessagesGateway(ctx: Context, deps?: GatewayDeps): (request: Request) => Promise<Response> {
   const stream: GatewayStream = deps?.stream ?? ((profile, model, context, options) => profile.piProvider.streamSimple(model, context, options))
-  const warn = deps?.warn ?? ((message: string) => { ctx.logger('gateway').warn(message) })
+  const logger = ctx.logger('gateway')
+  const warn = deps?.warn ?? ((message: string) => { logger.warn(message) })
   return async (request) => {
     if (request.method !== 'POST') {
+      logger.debug('rejected %s request; only POST is served', request.method)
       return new Response('method not allowed', { status: 405 })
     }
     const provider = request.headers.get(PROVIDER_HEADER)
     if (provider === null || provider.length === 0) {
+      logger.debug('rejected request without %s header', PROVIDER_HEADER)
       return new Response(`missing ${PROVIDER_HEADER} header`, { status: 400 })
     }
     // 从 settings 读取 llm-pi-ai 的合并配置（composition entry + settings 覆盖），
@@ -133,14 +136,20 @@ export function createMessagesGateway(ctx: Context, deps?: GatewayDeps): (reques
     try {
       body = await request.json()
     } catch {
+      logger.debug('rejected malformed JSON body')
       return new Response('invalid JSON body', { status: 400 })
     }
     const model = (body as { model?: unknown } | null)?.model
     if (typeof model !== 'string' || model.length === 0) {
+      logger.debug('rejected body without a model field')
       return new Response('missing model in request body', { status: 400 })
     }
+    // 请求入口：provider 与 model 唯一标识这条路由（stream 分支由请求体决定）。
+    logger.info('serving request: provider=%s model=%s stream=%s', provider, model, String((body as { stream?: boolean }).stream !== false))
     const connection = profiles === undefined ? undefined : resolveConnection(profiles, provider, model)
     if (connection === undefined) {
+      // 配置缺失：所选 provider/model 解析不出路由，无法转发。
+      logger.warn('no connection facts for provider=%s model=%s; the claude-code kernel needs a resolvable llm-pi-ai route', provider, model)
       return new Response(
         `no connection facts for provider "${provider}" model "${model}"; the claude-code kernel needs an anthropic-messages route`,
         { status: 404 },
@@ -148,14 +157,20 @@ export function createMessagesGateway(ctx: Context, deps?: GatewayDeps): (reques
     }
     const apiKey = await resolveApiKey(ctx, connection.apiKeyEnv)
     if (connection.apiKeyEnv !== undefined && apiKey === undefined) {
+      // 配置缺失：路由命名了凭据引用但解析不到值——响亮失败而非无凭据转发。
+      logger.warn('no API key for provider=%s (ref=%s); store it through the credentials service or export it in the launching environment', provider, connection.apiKeyEnv)
       return new Response(
         `no API key for provider "${provider}"; store ${connection.apiKeyEnv} through the credentials service or export it in the launching environment`,
         { status: 401 },
       )
     }
     if (connection.api !== ANTHROPIC_MESSAGES_API) {
-      return convertUpstream(request, body, connection, apiKey, model, stream, warn)
+      // 关键分支：非 anthropic 线协议，走 pi-ai 双向转换而非透传。
+      logger.debug('route api=%s; converting through pi-ai', connection.api)
+      return convertUpstream(request, body, connection, apiKey, model, stream, warn, logger)
     }
+    // 关键分支：anthropic-messages 路由，请求原样透传到 provider 自身端点。
+    logger.debug('route api=%s; forwarding untouched', connection.api)
     // 为上游 provider 重建请求：保留调用方的头（Anthropic 请求元数据、
     // betas），丢弃 harness 路由头，并替换凭据使真实密钥不进入 SDK 子进程。
     // 未命名凭据引用的路由保留调用方自身的 auth 头。
@@ -170,14 +185,42 @@ export function createMessagesGateway(ctx: Context, deps?: GatewayDeps): (reques
       headers,
       body: JSON.stringify(body),
     })
+    // 外部调用：透传分支的上游 fetch；耗时按响应头到达计（响应体随后流回）。
+    const startedAt = Date.now()
+    const upstreamResponse = await fetch(upstream, { signal: request.signal })
+    logger.info('upstream %s responded %s in %dms', upstream.url, upstreamResponse.status, Date.now() - startedAt)
     // 响应体是 ReadableStream；webserver bridge 逐块流回，SSE 因此原样透传。
     // request.signal 在客户端断开时 abort（bridge 接线），顺带取消上游 fetch。
-    return fetch(upstream, { signal: request.signal })
+    return upstreamResponse
   }
 }
 
 /** 网关适配分支共享的连接事实。 */
 type ConvertConnection = NonNullable<ReturnType<typeof resolveConnection>>
+
+/**
+ * 透传包装 pi 事件流并记录终态耗时：流到达终态、异常或被取消时打一条
+ * INFO（外部调用耗时点位）；流中异常额外打 ERROR（堆栈 + 上下文）后原样
+ * 上抛，交由 toAnthropicSse 收敛为 error 帧——事件内容逐条透传不变。
+ */
+function withStreamTiming(
+  events: AsyncIterable<AssistantMessageEvent>,
+  logger: Logger,
+  provider: string,
+  model: string,
+): AsyncIterable<AssistantMessageEvent> {
+  const startedAt = Date.now()
+  return (async function* (): AsyncIterable<AssistantMessageEvent> {
+    try {
+      for await (const event of events) yield event
+    } catch (error) {
+      logger.error('%s/%s stream failed: %s', provider, model, error instanceof Error ? (error.stack ?? error.message) : String(error))
+      throw error
+    } finally {
+      logger.info('%s/%s stream settled in %dms', provider, model, Date.now() - startedAt)
+    }
+  })()
+}
 
 /**
  * 非 anthropic-messages 路由的协议适配：请求体经 convert/request 转 pi 输入，
@@ -192,12 +235,15 @@ async function convertUpstream(
   model: string,
   stream: GatewayStream,
   warn: (message: string) => void,
+  logger: Logger,
 ): Promise<Response> {
   let piRequest
   try {
     piRequest = toPiRequest(body as Parameters<typeof toPiRequest>[0], connection.model)
   } catch (error) {
     if (error instanceof ConversionError) {
+      // 请求体形状不被 pi 转换面支持：响亮拒绝并留痕。
+      logger.warn('cannot convert request for %s: %s', connection.model.api, error.message)
       return new Response(`cannot convert request for ${connection.model.api}: ${error.message}`, { status: 400 })
     }
     throw error
@@ -219,20 +265,27 @@ async function convertUpstream(
   try {
     events = stream(connection.profile, connection.model, piRequest.context, options)
   } catch (error) {
+    // 外部调用失败：pi 流在 setup 阶段即抛错（如该 api 无实现）。
+    logger.error('upstream stream setup failed for %s/%s: %s', connection.model.provider, model, error instanceof Error ? (error.stack ?? error.message) : String(error))
     return new Response(`upstream stream setup failed: ${error instanceof Error ? error.message : String(error)}`, { status: 502 })
   }
   if ((body as { stream?: boolean }).stream === false) {
+    // 非流式：迭代到终态组装单条 Message；外部调用耗时在此完整可得。
+    const startedAt = Date.now()
     try {
       const message = await collectMessage(events)
+      logger.info('%s/%s non-stream response assembled in %dms', connection.model.provider, model, Date.now() - startedAt)
       return Response.json(toAnthropicMessage(message, model))
     } catch (error) {
       if (error instanceof UpstreamError) {
+        // 外部调用失败：上游在流中报告 error 或无终态结束。
+        logger.error('%s/%s upstream failed: %s', connection.model.provider, model, error.message)
         return new Response(`upstream failed: ${error.message}`, { status: 502 })
       }
       throw error
     }
   }
-  return new Response(toAnthropicSse(events, model), {
+  return new Response(toAnthropicSse(withStreamTiming(events, logger, connection.model.provider, model), model), {
     headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
   })
 }

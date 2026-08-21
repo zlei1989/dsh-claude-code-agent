@@ -49,6 +49,13 @@ export const Config: z<Config> = z.object({
   agentLoop: z.any(),
 })
 
+/**
+ * 插件入口：注册会话词汇（必须先于任何会话 resume）→ 提供默认内核服务 →
+ * 挂载内联 agent-loop → 注册内核认领与内核端点，最后把代理网关挂上
+ * webServer（仅回环 fence 内放行）。
+ * @param ctx - 宿主上下文（inject 已保证 llm/webServer/agents 等服务）。
+ * @param config - 经 Config schema 规范化后的组合条目配置。
+ */
 export async function apply(ctx: Context, config: Config): Promise<void> {
   // 必须先于任何会话 resume（含下方 loop 挂载的 configured agents）。
   await registerSessionVocabulary(ctx)
@@ -61,16 +68,22 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const path = config.gatewayPath ?? '/api/v1/messages'
   const maxRequestBodyBytes = config.maxRequestBodyBytes ?? 8 * 1024 * 1024
   const gateway = createMessagesGateway(ctx)
+  // 网关 HTTP 处理器：先过回环 fence（非回环 403，凭据面不外露），再交给
+  // bridge 完成 node:http ↔ WHATWG fetch 的桥接。
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (!isLoopbackRequest(req)) {
+      // 非回环来源被 fence 拒绝：真实凭据只在服务端解析，绝不外发。
+      ctx.logger('gateway').warn('rejected non-loopback request (remote=%s host=%s)', req.socket.remoteAddress ?? 'unknown', req.headers.host ?? 'none')
       res.writeHead(403)
       res.end('forbidden')
       return
     }
-    await bridge(req, res, gateway, maxRequestBodyBytes)
+    await bridge(req, res, gateway, maxRequestBodyBytes, ctx.logger('gateway'))
   }
   ctx.effect(
     () => ctx.webServer.register({ kind: 'prefix', path, handler }),
     'dsh-claude-code-agent: /api/v1/messages route',
   )
+  // 关键状态变更：插件装配完成，摘要一行配置供排障定位。
+  ctx.logger('dsh-claude-code-agent').info('plugin ready: mode=%s gatewayPath=%s defaultKernel=%s', config.mode ?? 'auto', path, config.defaultKernel ?? 'deepseek')
 }

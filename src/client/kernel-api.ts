@@ -19,6 +19,14 @@ export class KernelApiRequestError extends Error {
   }
 }
 
+/**
+ * 调用内核端点并把响应统一解包：非 2xx 时把服务端 `{ error: { code,
+ * message } }` 包络转成 KernelApiRequestError（保留 code 供 UI 分支）。
+ * @param url - 端点 URL（GET/PUT 由 init 决定）。
+ * @param init - fetch 初始化（PUT 携带 JSON body）。
+ * @returns 会话内核视图（`{ current }`）。
+ * @throws KernelApiRequestError 服务端应答非 2xx 时；网络层失败时抛原始 fetch 错误。
+ */
 async function callKernelApi(url: string, init?: RequestInit): Promise<SessionKernelView> {
   const res = await fetch(url, init)
   const body = await res.json() as Partial<SessionKernelView> & { error?: { code?: string; message?: string } }

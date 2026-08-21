@@ -76,6 +76,7 @@ function parseArguments(argumentsJson: string): Record<string, unknown> {
   }
 }
 
+/** 读取参数对象里的非空字符串字段；缺失或空串时返回 undefined（宁缺毋滥）。 */
 function stringField(args: Record<string, unknown>, key: string): string | undefined {
   const value = args[key]
   return typeof value === 'string' && value.length > 0 ? value : undefined
@@ -85,6 +86,7 @@ function stringField(args: Record<string, unknown>, key: string): string | undef
 export const agentRunDefinition: ConversationNodeDefinition<AgentRunState> = {
   kind: AGENT_RUN_KIND,
   target: 'chat',
+  /** 事件匹配：主线 Agent/Task 调用开启节点，agent-* 事件更新同一节点。 */
   match: (event) => {
     if (event.type === 'tool/call'
       && (event.data.name === 'Agent' || event.data.name === 'Task')) {
@@ -97,6 +99,7 @@ export const agentRunDefinition: ConversationNodeDefinition<AgentRunState> = {
     }
     return null
   },
+  /** start：从 Agent/Task 调用参数解析 description/prompt/subagent_type 种子状态。 */
   start: (_context, match) => {
     if (match.event.type !== 'tool/call') throw new Error('agent-run start requires tool/call')
     const args = parseArguments(match.event.data.arguments)
@@ -109,6 +112,7 @@ export const agentRunDefinition: ConversationNodeDefinition<AgentRunState> = {
       texts: [],
     }
   },
+  /** update：progress 刷新指标、text 追加叙述、end 落定终态（均 latest-wins）。 */
   update: (context, match) => {
     const state = context.state
     const event = match.event
@@ -147,6 +151,7 @@ export const agentRunDefinition: ConversationNodeDefinition<AgentRunState> = {
     }
     return state
   },
+  /** buildViewNode：产出 hidden Chat 节点（key 即卡片查询用的 agentRunNodeKey）。 */
   buildViewNode: (context): ChatConversationViewNode | null => {
     if (context.start === undefined) return null
     return {

@@ -14,7 +14,7 @@
  * 计划状态与沙箱模式成为 SDK 权限模式，所选模型的推理强度成为
  * `effort`/`thinking`，默认本地插件目录（`~/.dsh`）则经 `plugins` 加载。
  *
- * @module @deepseek-ai/dsh-kernel-claude-code/driver
+ * @module dsh-claude-code-agent/driver
  */
 
 import {
@@ -350,13 +350,6 @@ function extractCreatedTaskId(content: readonly ContentBlock[], toolUseResult?: 
 }
 
 /**
- * 在宿主会话上成对 append 一次任务状态变化：`claude-code/tasks` 承载带稳定
- * taskId 的全量快照（增量工具跨回合/恢复重建），`todo/write` 承载 UI 渲染的
- * 无键列表。两者都 last-write-wins。
- * @param host - 被驱动的回合表面（会话 append 通过它）。
- * @param tasks - 待持久化的任务映射。
- */
-/**
  * 处理一次 TaskCreate 的 tool/result：结果文本携带真实 task id，把占位键
  * 重键为 id。找不到占位（无对应 TaskCreate）或无 id（结果异常）时不改动。
  * @param host - 回合表面（append 走它）。
@@ -384,6 +377,13 @@ function applyTodoToolResult(
   appendTodoState(host, tracker.tasks)
 }
 
+/**
+ * 在宿主会话上成对 append 一次任务状态变化：`claude-code/tasks` 承载带稳定
+ * taskId 的全量快照（增量工具跨回合/恢复重建），`todo/write` 承载 UI 渲染的
+ * 无键列表。两者都 last-write-wins。
+ * @param host - 被驱动的回合表面（会话 append 通过它）。
+ * @param tasks - 待持久化的任务映射。
+ */
 function appendTodoState(host: TurnDriverHost, tasks: Map<string, ProjectedTask>): void {
   // `deleted` 是 Claude Code 增量工具的内部词汇，不进入 UI 渲染的 todo/write；
   // 输出快照是纯 DSH 词汇（无 deleted）。
@@ -767,11 +767,18 @@ export async function runClaudeCodeTurn(
   const turn = decision.turn
   const route = decision.route
   const signal = decision.signal
+  const logger = host.ctx.logger('claude-code')
+  const turnStartedAt = Date.now()
 
   // 仅上下文唤醒不消耗任何 Claude Code 查询。
   if (decision.claimed.length === 0) {
+    // 关键分支：无已认领的用户输入，回合不产生 SDK 查询。
+    logger.debug('context-only wake; no Claude Code query consumed (session=%s)', host.session.id)
     return { endReason: { kind: 'completed' }, stop: true }
   }
+
+  // 请求入口：会话、路由与模型标识本回合；排障时以此行对齐网关侧日志。
+  logger.info('turn start: session=%s provider=%s model=%s', host.session.id, route.provider, route.model)
 
   // Claude Code 直接在工作区读取 AGENTS.md/CLAUDE.md 及自身技能，因此只有真正的
   // 用户输入（已认领批次）进入提示词。DSH 侧的指令、技能目录与运行时上下文注入
@@ -813,8 +820,10 @@ export async function runClaudeCodeTurn(
         try {
           const forked = await forkSession(seedEvent.data.sessionId)
           claudeSessionId = forked.sessionId
-        } catch {
-          // 派生不可用（例如父会话已消失）：开启全新会话。
+        } catch (error) {
+          // 派生不可用（例如父会话已消失）：降级开启全新会话，但留痕以便
+          // 排查派生链路。
+          logger.warn('forkSession(%s) failed; starting a fresh session: %s', seedEvent.data.sessionId, error instanceof Error ? error.message : String(error))
         }
       }
     }
@@ -840,6 +849,7 @@ export async function runClaudeCodeTurn(
   const policy = (host.ctx.get('sandboxPolicy') as TurnSandboxPolicy | undefined)?.resolve({ session: host.session })
   const planMode = host.ctx.get('planMode') as TurnPlanMode | undefined
   const planActive = planMode?.get(host.agent).active === true
+  const permissionOptions = permissionModeOf(planActive, policy?.mode)
   signal.throwIfAborted()
   const options: Options = {
     persistSession: true,
@@ -853,7 +863,7 @@ export async function runClaudeCodeTurn(
     // 始终挂载默认本地插件目录（~/.dsh），使内核产物获得一致的扩展面。
     plugins: [{ type: 'local', path: DEFAULT_PLUGIN_PATH }],
     ...(policy === undefined ? {} : { cwd: policy.workspaceRoot }),
-    ...permissionModeOf(planActive, policy?.mode),
+    ...permissionOptions,
     ...(system.length === 0 ? {} : {
       systemPrompt: {
         type: 'preset' as const,
@@ -891,6 +901,8 @@ export async function runClaudeCodeTurn(
         if (userQuestions !== undefined && toolName === 'AskUserQuestion') {
           const outcome = await answerAskUserQuestion(userQuestions, host.agent, _input, toolSignal)
           if (outcome !== undefined) return outcome
+          // 关键分支：输入畸形无法投影为问答，拒绝该工具调用。
+          logger.debug('malformed AskUserQuestion input; denying tool call')
           return { behavior: 'deny', message: 'malformed AskUserQuestion input' }
         }
         if (approval === undefined) return { behavior: 'deny', message: 'approval unavailable' }
@@ -901,8 +913,16 @@ export async function runClaudeCodeTurn(
           ...(reason === undefined ? {} : { reason }),
           signal: toolSignal,
         })
-        if (outcome === 'allowed-once') return { behavior: 'allow' }
-        if (outcome === 'cancelled') return { behavior: 'deny', message: 'cancelled', interrupt: true }
+        if (outcome === 'allowed-once') {
+          logger.debug('tool approved: %s', toolName)
+          return { behavior: 'allow' }
+        }
+        if (outcome === 'cancelled') {
+          logger.debug('tool cancelled by user: %s', toolName)
+          return { behavior: 'deny', message: 'cancelled', interrupt: true }
+        }
+        // 关键分支：用户拒绝或审批面不可用——记录依据后拒绝执行。
+        logger.debug('tool denied (%s): %s', outcome, toolName)
         return { behavior: 'deny', message: outcome === 'unavailable' ? 'approval unavailable' : 'rejected by user' }
       },
     } : {}),
@@ -920,9 +940,12 @@ export async function runClaudeCodeTurn(
       options.effort = effort as EffortLevel
       options.thinking = { type: 'adaptive' }
     } else {
-      host.ctx.logger.warn('claude-code kernel: effort %s is outside the SDK vocabulary; the provider default applies', effort)
+      // 降级：档位不在 SDK 词汇内，省略后适用提供方默认值。
+      logger.warn('effort %s is outside the SDK vocabulary; the provider default applies', effort)
     }
   }
+  // 外部调用（SDK 子进程）参数面：模型、会话续接与权限档位是排障关键字段。
+  logger.debug('launching sdk query: model=%s resume=%s plan=%s sandbox=%s workspace=%s', options.model ?? '(sdk default)', claudeSessionId ?? '(new session)', String(planActive), policy?.mode ?? '(none)', options.cwd ?? '(inherit)')
   const q = claudeQuery({ prompt, options })
 
   let step = 1
@@ -1040,17 +1063,35 @@ export async function runClaudeCodeTurn(
           claudeSessionId = message.session_id
           deps.cache.set(host.agent, message.session_id)
           host.session.append('claude-code/session', { sessionId: message.session_id })
+          // 关键状态变更：SDK 会话 id 首次确立或发生变化，续接链路据此排障。
+          logger.debug('claude code session id recorded: %s', message.session_id)
         }
         endReason = message.subtype === 'success' && !message.is_error
           ? { kind: 'completed' }
           : { kind: 'error', error: { message: message.subtype, code: 'UNKNOWN' } }
+        // 外部调用终态：SDK 查询耗时在此完整可得（含全部投影完成）。
+        logger.info('turn finished: session=%s subtype=%s steps=%d durationMs=%d', host.session.id, message.subtype, step, Date.now() - turnStartedAt)
       } else if (message.type === 'system') {
         // task 生命周期：task_started 登记关联，task_progress/task_notification
         // 投影为 agent-progress/agent-end，驱动 Agent 卡片的实时进度与终态。
-        projectTaskSystemMessage(host, taskTracker, message as SdkTaskSystemMessage)
+        const task = message as SdkTaskSystemMessage
+        if (task.subtype === 'task_started' || task.subtype === 'task_notification') {
+          // 循环关键节点：子 agent 生命周期里程碑（progress 高频，不在此列）。
+          logger.debug('subagent task %s: task=%s', task.subtype, task.task_id)
+        }
+        projectTaskSystemMessage(host, taskTracker, task)
       }
       // 其他 SDK 消息类型在 M1 中被忽略。
     }
+  } catch (error) {
+    // 中断（会话取消/停止）是正常路径，不按错误处理；其余异常记录堆栈与
+    // 上下文后原样上抛，交由 agent-loop 结算回合。
+    if (error instanceof Error && error.name === 'AbortError') {
+      logger.debug('turn aborted (session=%s)', host.session.id)
+    } else {
+      logger.error('sdk query failed: session=%s model=%s\n%s', host.session.id, route.model, error instanceof Error ? (error.stack ?? error.message) : String(error))
+    }
+    throw error
   } finally {
     // SDK 子进程随查询关闭：未终结的后台 task 不会跨回合存活，补发 stopped 让
     // Agent 卡片落定，绝不把 running 态留给下一份快照。

@@ -69,6 +69,7 @@ export function KernelSelect({ sessionId, useKernel, useSession, load }: KernelS
   // 挂载：加载以解析触发器标签。
   useEffect(() => { void load(sessionId) }, [load, sessionId])
 
+  // 菜单展开时监听页面点击：落在座位外即收起菜单（下次展开重新加载）。
   useEffect(() => {
     if (!open) return
     const closeOutside = (event: MouseEvent): void => {
@@ -81,6 +82,8 @@ export function KernelSelect({ sessionId, useKernel, useSession, load }: KernelS
   // 内核是显式状态：只要会话仍为空即可切换，与模型目录无关。
   const canSwitch = !locked
 
+  // 切换内核：PUT 成功后重载座位状态；失败经 toast 展示宿主拒绝原因
+  // （如 kernel-switch-unavailable），标签保持原内核。
   const choose = (target: Kernel['id']): void => {
     setOpen(false)
     if (target === current) return

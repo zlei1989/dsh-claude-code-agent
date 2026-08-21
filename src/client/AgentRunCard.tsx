@@ -108,6 +108,7 @@ function metaProgress(meta: AgentOutputLike | undefined): AgentRunProgress | und
   return { totalTokens: meta.totalTokens, toolUses: meta.totalToolUseCount, durationMs: meta.totalDurationMs }
 }
 
+/** 展示状态 → StateDot 视觉状态的映射（ongoing/done/error/warning）。 */
 const DOT_STATES: Record<AgentRunStatus, StateDotState> = {
   running: 'ongoing',
   completed: 'done',

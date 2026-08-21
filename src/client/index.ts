@@ -65,6 +65,7 @@ export function apply(ctx: ClientContext): void {
   // ── Composer 座位（会话级）──────────────────────────────────────
   const seatStore = createKernelSettingsStore()
 
+  /** 拉取会话当前内核并写入座位 store；端点不可用（会话未活/路由未挂）时保留既有快照。 */
   const seatLoad = async (sessionId: SessionId): Promise<void> => {
     try {
       const { current } = await getSessionKernel(sessionId)
@@ -90,6 +91,7 @@ export function apply(ctx: ClientContext): void {
 
   const settingsStore = createKernelSettingsStore()
 
+  /** 从 settings describe 读回 agent-default-kernel 段的默认内核并写入设置行 store。 */
   const settingsLoad = async (): Promise<void> => {
     const { result } = await api.settings.describe({})
     if (!result.ok) return

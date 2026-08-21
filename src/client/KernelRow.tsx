@@ -33,6 +33,7 @@ export type KernelRowProps =
   & PropsLocale<'settings.kernel'>
   & InjectFace<KernelRowInjected>
 
+/** 固定内核对（与 composer 座位菜单一致的选项集）。 */
 const KERNEL_OPTIONS: readonly { id: 'deepseek' | 'claude-code'; label: string }[] = [
   { id: 'deepseek', label: 'DeepSeek' },
   { id: 'claude-code', label: 'Claude Code' },
@@ -60,6 +61,8 @@ export function KernelRow({ load, select, useKernel, t }: KernelRowProps) {
   const label = KERNEL_OPTIONS.find(o => o.id === current)?.label ?? t('unavailable')
   const description: string = error ?? t('description')
 
+  // 写入默认内核：select 返回失败文本时在行内 alert 展示（传输层拒绝或
+  // settings 写入失败），成功则经 settingsLoad 立即回读刷新标签。
   const choose = async (kernel: 'deepseek' | 'claude-code'): Promise<void> => {
     setOpen(false)
     if (kernel === current || busy) return
