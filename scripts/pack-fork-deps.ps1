@@ -1,8 +1,17 @@
-# 把 fork 的 seam 包（turn-driver、agent-loop）打包到 .fork-deps/。
+# 把 fork 的 seam 包（turn-driver、agent-loop、llm-pi-ai）打包到 .fork-deps/。
 # agent-loop 构建携带 rc.8 基底上的 turn-driver seam；npm 无任何构建包含它。
 # 要求 fork（已 rebase 到目标上游）已构建。
+#
+# fork checkout 路径：默认读 $env:DSH_FORK，否则用本机重建的 fork worktree
+# （D:\Github\deepseek-harness-fork，fork-seam 分支 = 上游 tag + seam 提交；
+# 原 fork 已丢失，由 upgrade-fork-deps.ps1 维护其 merge 上游与重建）。可用 -Fork 显式覆盖。
+param(
+  [string]$Fork = $env:DSH_FORK
+)
 $ErrorActionPreference = 'Stop'
-$fork = 'D:\zhanglei1120\Github\deepseek-harness'
+if (-not $Fork) { $Fork = 'D:\Github\deepseek-harness-fork' }
+$fork = $Fork
+if (-not (Test-Path $fork)) { throw "fork checkout not found: $fork (set `$env:DSH_FORK or pass -Fork)" }
 $out = Join-Path (Split-Path $PSScriptRoot -Parent) '.fork-deps'
 New-Item -ItemType Directory -Force $out | Out-Null
 
