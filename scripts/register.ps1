@@ -1,4 +1,4 @@
-# 将 dsh-claude-code-agent 注册到 web-cca profile（本地开发）。
+﻿# 将 dsh-claude-code-agent 注册到 web-cca profile（本地开发）。
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root

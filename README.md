@@ -60,27 +60,27 @@ Anthropic SSE。转换中的能力降级（cache_control 丢弃、thinking 无�
 ## 开发
 
 ```sh
-pnpm install          # 首次 checkout 时先跑 `pnpm run pack:fork-deps`
+pnpm install          # 三个 seam tgz 已 vendored 入库（.fork-deps/），clone 后直接安装
 pnpm run build        # tsup: lib/index.js（宿主，ESM）+ lib/client.js（浏览器交付）
 pnpm test             # typecheck + vitest
 pnpm run register     # 把本地构建安装进 web-cca profile
 ```
 
-仅 fork 才有的 harness seam 包——`dsh-turn-driver`、`dsh-agent-loop` 与 `dsh-llm-pi-ai`（fallback）——来自从本地 `deepseek-harness` checkout 打包到 `.fork-deps/` 的 tarball（`scripts/pack-fork-deps.ps1`：三个 tgz，外加对内联 loop 的 `instanceof` 白名单审计；早期的四 tgz 布局已退役）；其余依赖全部从 npm 解析。溯源细节与更新路径见下文「Fork 溯源与更新」。
+仅 fork 才有的 harness seam 包——`dsh-turn-driver`、`dsh-agent-loop` 与 `dsh-llm-pi-ai`（fallback）——来自 `.fork-deps/` 的 tarball（`file:` 相对路径引用，tgz 已入库，任何机器 clone 后 `pnpm install` 即可解析）；其余依赖全部从 npm 解析。溯源细节与更新路径见下文「Fork 溯源与更新」。
 
 ## Fork 溯源与更新
 
 本插件有三类 fork 来源资产，更新路径各不相同：
 
-**1. Vendored tgz**（`.fork-deps/`，gitignored 不入库，由 `pack:fork-deps` 再生成）：
+**1. Vendored tgz**（`.fork-deps/`，**已入库**：`file:` 相对路径 + tgz 提交进 git，任何机器 clone 后直接 `pnpm install`；`pack:fork-deps` 仅在升级 seam 基线时重新生成）：
 
 | 包 | 版本 | fork 源路径 | 用途 |
 |---|---|---|---|
-| `@deepseek-ai/dsh-turn-driver` | `0.1.0-rc.5` | `packages/core/turn-driver` | turn-driver seam 的事件常量与类型；构建时经 tsup `noExternal` 内联进 `lib/index.js`。 |
-| `@deepseek-ai/dsh-agent-loop` | `0.1.0-rc.8` | `packages/core/agent-loop` | seam 版 agent loop；构建时内联进 `lib/index.js`，运行时替代被禁用的 stock 行。 |
-| `@deepseek-ai/dsh-llm-pi-ai` | `0.1.0-rc.8` | `packages/llm/llm-pi-ai` | fallback：npm rc.8 无 `./config` 导出（见「已知限制」）；保持 external，运行时按 devDep 解析，不内联。 |
+| `@deepseek-ai/dsh-turn-driver` | `0.1.1-rc.2` | `packages/core/turn-driver` | turn-driver seam 的事件常量与类型；构建时经 tsup `noExternal` 内联进 `lib/index.js`。 |
+| `@deepseek-ai/dsh-agent-loop` | `0.1.1-rc.2` | `packages/core/agent-loop` | seam 版 agent loop；构建时内联进 `lib/index.js`，运行时替代被禁用的 stock 行。 |
+| `@deepseek-ai/dsh-llm-pi-ai` | `0.1.1-rc.2` | `packages/llm/llm-pi-ai` | fallback：npm 构建无 `./config` 导出（见「已知限制」）；保持 external，运行时按 devDep 解析，不内联。 |
 
-更新路径（维护契约的展开）：fork merge 上游 → 在 fork 内构建这三个包 → `pnpm run pack:fork-deps` → `pnpm install` 刷新 → `pnpm test` + 双宿主 E2E。两个坑：**agent-loop 改过 `src/` 必须先重建其 `lib/` 再打包**，否则打到过期产物；版本号变化时同步 `package.json` 里的 `file:.fork-deps/...` 引用。
+更新路径（维护契约的展开）：fork merge 上游 → 在 fork 内构建这三个包 → `pnpm run pack:fork-deps`（fork checkout 默认相对解析为本仓库同级的 `..\deepseek-harness`，可用 `$env:DSH_FORK` 或 `-Fork` 覆盖） → `pnpm install` 刷新 → `pnpm test` + 双宿主 E2E，并把新的 tgz 随源码一起提交。两个坑：**agent-loop 改过 `src/` 必须先重建其 `lib/` 再打包**，否则打到过期产物；版本号变化时同步 `package.json` 里的 `file:.fork-deps/...` 引用。
 
 **2. 逐字复制的文件**（机械同步）：
 

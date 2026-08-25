@@ -1,28 +1,31 @@
-# 打包 fork 的 seam 包并作为 GitHub Release 资产发布到 fork 远程仓库，
+﻿# 打包 fork 的 seam 包并作为 GitHub Release 资产发布到远程仓库，
 # 使消费者以 https tarball URL（package.json devDependencies）固定版本，
 # 而非本地 checkout 的 .fork-deps/ 文件。
 #
 # 前提：
-#   - fork 已 clone 并构建（agent-loop/turn-driver/llm-pi-ai 各自有 lib/）
-#   - gh CLI 已安装并认证（`gh auth login`），对 fork 仓库有权限
+#   - fork 已 clone 并构建（agent-loop/turn-driver/llm-pi-ai 各自有 lib/）；
+#     默认路径相对本仓库解析：..\deepseek-harness（deepseek-ai/deepseek-harness.git）
+#   - gh CLI 已安装并认证（`gh auth login`），对目标仓库有 Release 权限
 #
 # 用法：  pwsh scripts/publish-fork-deps.ps1 [-Tag fork-deps-0.1.0-rc.8]
 # 发布成功后，把 package.json devDependencies 里的三个 https URL 更新为
 # 打印的资产 URL，再 `pnpm install` 重新锁版本。
 param(
-  [string]$ForkPath = 'D:\zhanglei1120\Github\deepseek-harness',
-  [string]$Repo = 'zlei1989/deepseek-harness',
+  [string]$ForkPath = '',
+  [string]$Repo = 'deepseek-ai/deepseek-harness',
   [string]$Tag = 'fork-deps-0.1.0-rc.8'
 )
 $ErrorActionPreference = 'Stop'
+$plugin = Split-Path $PSScriptRoot -Parent
+if (-not $ForkPath) { $ForkPath = [System.IO.Path]::GetFullPath((Join-Path $plugin '..\deepseek-harness')) }
 
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
   throw '未找到 gh CLI。请安装 https://cli.github.com/ 并运行 `gh auth login`，或在发布页面手动上传 .fork-deps/*.tgz 资产。'
 }
 
-# 复用规范的打包步骤（含 instanceof 白名单审计）。
-& powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'pack-fork-deps.ps1')
-$out = Join-Path (Split-Path $PSScriptRoot -Parent) '.fork-deps'
+# 复用规范的打包步骤（含 instanceof 白名单审计）；把解析好的 fork 路径传下去。
+& powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'pack-fork-deps.ps1') -Fork $ForkPath
+$out = Join-Path $plugin '.fork-deps'
 $assets = Get-ChildItem $out -Filter *.tgz
 if ($assets.Count -ne 3) { throw "预期 .fork-deps 下有 3 个 tgz，实际 $($assets.Count)" }
 

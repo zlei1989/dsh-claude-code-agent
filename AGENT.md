@@ -25,7 +25,7 @@ dsh-claude-code-agent/  # 单包 Cordis 插件（pnpm workspace 根 = 自身）
 ├── tests/        # vitest 规格（.spec.ts 走 node；.spec.tsx 逐文件 @vitest-environment jsdom）
 ├── scripts/      # pack-fork-deps / register / publish-fork-deps（PowerShell）
 ├── lib/          # tsup 产物：lib/index.js（宿主 ESM）+ lib/client.js（浏览器 CJS，loader 交接包裹）
-└── .fork-deps/   # 从本地 deepseek-harness fork 打包的 seam tgz（gitignored，pack:fork-deps 再生成）
+└── .fork-deps/   # vendored seam tgz（已入库：file: 相对路径引用，全机器 pnpm install 可解析）
 ```
 
 构建边界：`src/host` 与 `src/client` 互不引用，各自独立入口；两端只经 `src/shared` 共享类型。
@@ -38,10 +38,10 @@ dsh-claude-code-agent/  # 单包 Cordis 插件（pnpm workspace 根 = 自身）
 | `pnpm run watch` | tsup 监听重建 |
 | `pnpm run typecheck` | TypeScript 类型检查（tsc --noEmit） |
 | `pnpm test` | typecheck + vitest run |
-| `pnpm run pack:fork-deps` | 从本地 deepseek-harness fork checkout 打包 `.fork-deps/` 三个 tgz |
+| `pnpm run pack:fork-deps` | 从 deepseek-harness fork checkout（默认相对解析 `..\deepseek-harness`，或 `$env:DSH_FORK` / `-Fork` 覆盖）重新打包 `.fork-deps/` 三个 tgz |
 | `pnpm run register` | 把本地构建注册进 web-cca profile（`dsh plugin --profile web-cca add .`） |
 
-开发回路：`pnpm run build`（或 `watch`）→ `pnpm run register` → `dsh web` 验证。首次 checkout 需先 `pnpm run pack:fork-deps` 再 `pnpm install`（`.fork-deps/` 不入库）。
+开发回路：`pnpm run build`（或 `watch`）→ `pnpm run register` → `dsh web` 验证。`.fork-deps/` 的三个 tgz 已 vendored 入库：clone 后直接 `pnpm install`；`pack:fork-deps` 仅在升级 seam 基线后使用，产出的新 tgz 需随源码一并提交。
 
 ## 注释
 

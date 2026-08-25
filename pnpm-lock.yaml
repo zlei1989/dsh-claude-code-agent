@@ -743,7 +743,7 @@ packages:
       '@deepseek-ai/dsh-settings': ^0.1.0-rc.8
 
   '@deepseek-ai/dsh-agent-loop@file:.fork-deps/deepseek-ai-dsh-agent-loop-0.1.1-rc.2.tgz':
-    resolution: {integrity: sha512-f/J0SJrALRDKa9I+EaianHjeM9fpsB4M6O7sNIR9KMBzl/1Z/tawiXMhXyVwcUMoq5e3W/4Ud0hIiCPV+elV3g==, tarball: file:.fork-deps/deepseek-ai-dsh-agent-loop-0.1.1-rc.2.tgz}
+    resolution: {integrity: sha512-c7cKiHQLurnUMYSb4lYfD/cVU8UtaUXVDrA8glNbDrJ4mROCJZDSVgfwGO/pdboozkzLCIU8VVIl3mcpDf5e8w==, tarball: file:.fork-deps/deepseek-ai-dsh-agent-loop-0.1.1-rc.2.tgz}
     version: 0.1.1-rc.2
     peerDependencies:
       '@deepseek-ai/cordis': ^4.0.1
@@ -1142,7 +1142,7 @@ packages:
       '@deepseek-ai/dsh-invariants': ^0.1.0-rc.8
 
   '@deepseek-ai/dsh-llm-pi-ai@file:.fork-deps/deepseek-ai-dsh-llm-pi-ai-0.1.1-rc.2.tgz':
-    resolution: {integrity: sha512-HslKWFB56JQlbGundbS5tG/QN0KZMlSbA1FalK8/9HH6QIZfbR0piHevmMCyvST5aijhTQm36To5paYjsEzfxQ==, tarball: file:.fork-deps/deepseek-ai-dsh-llm-pi-ai-0.1.1-rc.2.tgz}
+    resolution: {integrity: sha512-0WO5b+mrCxtmwo/SR15BbCQBVMb4DTlbn6LVwEAFTTULtRXZp09wu4SexIsueMy8FMU65mdWbPE7b8y6VtBM7g==, tarball: file:.fork-deps/deepseek-ai-dsh-llm-pi-ai-0.1.1-rc.2.tgz}
     version: 0.1.1-rc.2
     peerDependencies:
       '@deepseek-ai/cordis': ^4.0.1
@@ -1505,7 +1505,7 @@ packages:
       '@deepseek-ai/dsh-user-approval': ^0.1.1-rc.2
 
   '@deepseek-ai/dsh-turn-driver@file:.fork-deps/deepseek-ai-dsh-turn-driver-0.1.1-rc.2.tgz':
-    resolution: {integrity: sha512-5ic1OXzXfdFUFD7BuVaRXuYbWPSOBFLKpJ22mrMTQ/v44xPOhhXcU0Mm4PXbFvyXqHbUqQ9cotsZFQZ6t4Fm2Q==, tarball: file:.fork-deps/deepseek-ai-dsh-turn-driver-0.1.1-rc.2.tgz}
+    resolution: {integrity: sha512-pvC/V3vGIznbld10n76tn9igu7tTJaI5JX+1M9XPcAIJFC+QxIZpyQDr3ZeY/9vAY30R7qm4daK9PpHxtFbo1A==, tarball: file:.fork-deps/deepseek-ai-dsh-turn-driver-0.1.1-rc.2.tgz}
     version: 0.1.1-rc.2
     peerDependencies:
       '@deepseek-ai/cordis': ^4.0.1

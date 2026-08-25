@@ -13,8 +13,9 @@ param(
   [switch]$SkipTest
 )
 $ErrorActionPreference = 'Stop'
-if (-not $Fork) { $Fork = 'D:\Github\deepseek-harness-fork' }
 $plugin = Split-Path $PSScriptRoot -Parent
+if (-not $Fork) { $Fork = Join-Path $plugin '..\deepseek-harness' }
+$Fork = [System.IO.Path]::GetFullPath($Fork)
 $version = $Tag -replace '^dsh-v', ''
 if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "cannot derive version from tag: $Tag" }
 

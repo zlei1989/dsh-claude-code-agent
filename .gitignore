@@ -5,11 +5,14 @@
 !.yarn/plugins
 !.yarn/releases
 !.yarn/versions
-.fork-deps/
+# .fork-deps：三个 vendored seam tgz 入库（任意机器 clone 后可直接 pnpm install），目录内其余本地文件忽略
+.fork-deps/*
+!.fork-deps/*.tgz
 .npm-cache/
 .pnp.*
 .yarn/*
 *.tgz
+!.fork-deps/*.tgz
 /.pnp
 /node_modules/
 /packages/*/node_modules/
