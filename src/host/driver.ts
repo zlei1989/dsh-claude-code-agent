@@ -812,18 +812,30 @@ export async function runClaudeCodeTurn(
       event.type === 'claude-code/session' && event.seq >= host.session.firstLiveSeq)
     if (liveEvent?.type === 'claude-code/session') {
       claudeSessionId = liveEvent.data.sessionId
-    } else if (host.session.header.parentSession !== undefined) {
-      // 本会话是派生会话：派生父会话的 Claude Code 会话。
+    } else {
+      // 续接/派生边界用持久的 header.seedLength（fork 时由 store 写入的谱系边界），
+      // 而非 firstLiveSeq——后者只是本进程的构造事实，重启恢复时整个存储日志都是
+      // seed，以它分界会把"自己上一进程记录的 id"误判为继承自父，重启后丢失续接。
       const seedEvent = host.session.events.findLast(event =>
         event.type === 'claude-code/session' && event.seq < host.session.firstLiveSeq)
       if (seedEvent?.type === 'claude-code/session') {
-        try {
-          const forked = await forkSession(seedEvent.data.sessionId)
-          claudeSessionId = forked.sessionId
-        } catch (error) {
-          // 派生不可用（例如父会话已消失）：降级开启全新会话，但留痕以便
-          // 排查派生链路。
-          logger.warn('forkSession(%s) failed; starting a fresh session: %s', seedEvent.data.sessionId, error instanceof Error ? error.message : String(error))
+        const seedLength = host.session.header.seedLength
+        const inheritedFromParent = host.session.header.parentSession !== undefined
+          && (seedLength === undefined || seedEvent.seq < seedLength)
+        if (inheritedFromParent) {
+          // 该 id 继承自父会话：派生父会话的 Claude Code 会话，绝不直接续写父历史。
+          try {
+            const forked = await forkSession(seedEvent.data.sessionId)
+            claudeSessionId = forked.sessionId
+          } catch (error) {
+            // 派生不可用（例如父会话已消失）：降级开启全新会话，但留痕以便
+            // 排查派生链路。
+            logger.warn('forkSession(%s) failed; starting a fresh session: %s', seedEvent.data.sessionId, error instanceof Error ? error.message : String(error))
+          }
+        } else {
+          // 该 id 是本会话自己的历史（重启恢复）：直接续接上一进程记录的会话。
+          claudeSessionId = seedEvent.data.sessionId
+          logger.debug('resuming restored claude code session: %s', claudeSessionId)
         }
       }
     }
@@ -840,9 +852,13 @@ export async function runClaudeCodeTurn(
   const todoTracker = createTodoTracker(seedTasks)
   // 代理网关地址经配置覆盖，SDK 拼接出 /api/v1/messages；provider 经请求头携带，
   // 端点与凭据由网关内部经 llm-pi-ai 反查，真正 key 从不进入子进程环境。
+  // CLAUDE_CODE_SUBAGENT_MODEL 必须同步钉死：用户 settings.json 的 env 块可能
+  // 给子智能体指一个本路由解析不到的模型（实测子代理请求因此 404 失败）；
+  // 'inherit' 让子智能体沿用主循环模型（即本回合所选路由），与网关路由语义一致。
   const envOverlay = {
     ANTHROPIC_BASE_URL: deps.gatewayBaseURL,
     ANTHROPIC_CUSTOM_HEADERS: `x-dsh-provider: ${route.provider}`,
+    CLAUDE_CODE_SUBAGENT_MODEL: 'inherit',
   }
   // 会话工作区与访问状态经可选服务到达：没有它们时，SDK 保留其 process.cwd() 与
   // 权限默认值。
@@ -890,7 +906,19 @@ export async function runClaudeCodeTurn(
       ...stripAmbientAnthropicAuth(process.env),
       ...envOverlay,
     },
-    disallowedTools: ['WebSearch'],
+    // 关键防御：端点、路由头与占位 token 同时经 SDK 内联 settings（flag 层）
+    // 注入。该层优先级高于用户 `~/.claude/settings.json` 的 `env` 块——cc-switch
+    // 之类的工具会在那里改写 `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`，缺少
+    // 这层覆盖时子进程会绕过本网关、直连用户本机代理（其占位 token 在上游直接
+    // 403）。占位 token 仅满足 CLI"存在某个 token 才发请求"的前置检查；真实
+    // 凭据仍只由网关持有，绝不进入子进程。
+    settings: {
+      env: {
+        ...envOverlay,
+        ANTHROPIC_AUTH_TOKEN: 'dsh-gateway-managed',
+      },
+    },
+    disallowedTools: ['WebSearch', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'PushNotification', 'DesignSync'],
     settingSources: ['user', 'project', 'local'],
     ...((approval !== undefined || userQuestions !== undefined) ? {
       canUseTool: async (toolName, _input, { signal: toolSignal, title, description }) => {

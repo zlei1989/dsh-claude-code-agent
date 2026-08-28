@@ -349,6 +349,28 @@ describe('claude-code driver subagent projection', () => {
     await run.ctx.fiber.dispose()
   })
 
+  it('经内联 settings 的 env 把 SDK 钉在网关上，抵御用户 settings.json 的 env 改写', async () => {
+    const run = await harness('drv-env-pin')
+    queryMock.mockReturnValue(scriptQuery([resultMessage()]))
+    await runTurn(run)
+
+    const args = queryMock.mock.calls[0]?.[0] as {
+      options?: { settings?: { env?: Record<string, string> }; env?: Record<string, string> }
+    }
+    // flag 层内联 settings：优先级高于用户 settings.json 的 env 块
+    expect(args.options?.settings?.env?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:1')
+    expect(args.options?.settings?.env?.ANTHROPIC_CUSTOM_HEADERS).toBe('x-dsh-provider: mock')
+    expect(args.options?.settings?.env?.ANTHROPIC_AUTH_TOKEN).toBe('dsh-gateway-managed')
+    // 子智能体模型钉死为继承主循环模型，抵御用户 env 里的 CLAUDE_CODE_SUBAGENT_MODEL
+    expect(args.options?.settings?.env?.CLAUDE_CODE_SUBAGENT_MODEL).toBe('inherit')
+    // 进程环境覆盖依旧保留，且绝不携带真实凭据
+    expect(args.options?.env?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:1')
+    expect(args.options?.env?.CLAUDE_CODE_SUBAGENT_MODEL).toBe('inherit')
+    expect(args.options?.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
+    expect(args.options?.env?.ANTHROPIC_API_KEY).toBeUndefined()
+    await run.ctx.fiber.dispose()
+  })
+
   it('回合收尾时对未终结的 task 补发 agent-end stopped', async () => {
     const run = await harness('drv-stopped')
     queryMock.mockReturnValue(scriptQuery([

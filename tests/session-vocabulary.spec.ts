@@ -1,7 +1,9 @@
 import { createRequire } from 'node:module'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { PLUGIN_SESSION_EVENT_TYPES, registerInto, registerSessionVocabulary } from '../src/host/session-vocabulary'
 
@@ -41,5 +43,36 @@ describe('registerSessionVocabulary', () => {
       expect(mod.KNOWN_SESSION_EVENT_TYPES.has(type)).toBe(true)
     }
     await ctx.fiber.dispose()
+  })
+
+  // tsx 源码宿主现场：coordinator 经 tsconfig paths 用 dsh-session 的 src 实例，
+  // createRequire 锚点只命中 lib 实例——两个实例各持一个 Set，只注册 lib 时读
+  // 路径的白名单始终缺席。fixture 用同包双入口（lib + src）复刻这一分裂。
+  describe('source-layout host (tsx/tsconfig-paths)', () => {
+    const fixtureRoots: string[] = []
+    afterEach(() => {
+      while (fixtureRoots.length > 0) rmSync(fixtureRoots.pop()!, { recursive: true, force: true })
+    })
+
+    it('registers into the src entry beside the built lib of the same package', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'dsh-vocab-'))
+      fixtureRoots.push(root)
+      const pkgDir = join(root, 'profile', 'node_modules', '@deepseek-ai', 'dsh-session')
+      mkdirSync(join(pkgDir, 'lib'), { recursive: true })
+      mkdirSync(join(pkgDir, 'src'), { recursive: true })
+      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-session', type: 'module' }))
+      writeFileSync(join(pkgDir, 'lib', 'index.js'), `export const KNOWN_SESSION_EVENT_TYPES = new Set(['turn/start'])\n`)
+      writeFileSync(join(pkgDir, 'src', 'index.ts'), `export const KNOWN_SESSION_EVENT_TYPES: Set<string> = new Set(['turn/start'])\n`)
+
+      const ctx = new Context()
+      ctx.baseUrl = pathToFileURL(join(root, 'profile')).href + '/'
+      await registerSessionVocabulary(ctx)
+
+      const libMod = await import(pathToFileURL(join(pkgDir, 'lib', 'index.js')).href) as { KNOWN_SESSION_EVENT_TYPES: Set<string> }
+      const srcMod = await import(pathToFileURL(join(pkgDir, 'src', 'index.ts')).href) as { KNOWN_SESSION_EVENT_TYPES: Set<string> }
+      expect(libMod.KNOWN_SESSION_EVENT_TYPES.has('kernel/select')).toBe(true)
+      expect(srcMod.KNOWN_SESSION_EVENT_TYPES.has('kernel/select')).toBe(true)
+      await ctx.fiber.dispose()
+    })
   })
 })
